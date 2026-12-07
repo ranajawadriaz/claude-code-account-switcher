@@ -53,6 +53,9 @@ const DEFAULT_CONFIG = {
   minGain: 5, // only switch to an account at least this many points below the threshold
   weeklyMax: 99, // never switch to an account whose 7-day usage is at or above this percent
   refreshMinutes: 5, // while you work, have Claude Code re-read its usage this often (0 = never)
+  probeMinutes: 15, // before a switch, re-read another account's usage if its figure is older (0 = never)
+  prepareAt: 80, // from this 5-hour %, read the other accounts' usage ahead of time
+  notifications: true, // show a Windows/Linux desktop notification when ccswitch switches
 };
 
 const MIN_CHECK_GAP_MS = 5000; // hooks fire often; checking more than every 5 s gains nothing
@@ -258,10 +261,44 @@ function loadConfig() {
   }
   const cfg = { ...DEFAULT_CONFIG };
   for (const key of Object.keys(DEFAULT_CONFIG)) {
+    if (typeof DEFAULT_CONFIG[key] === 'boolean') {
+      if (c && typeof c[key] === 'boolean') cfg[key] = c[key];
+      continue;
+    }
     const n = toNum(c && c[key]);
     if (n !== null) cfg[key] = n;
   }
   return cfg;
+}
+
+// A desktop notification, so a switch is seen even when the chat doesn't show hook messages.
+function notifyDesktop(text) {
+  try {
+    if (process.env.CCSWITCH_INTERNAL || !loadConfig().notifications) return;
+    const body = String(text).replace(/^ccswitch:\s*/, '').slice(0, 250);
+    let child;
+    if (process.platform === 'win32') {
+      const q = (s) => s.replace(/'/g, "''");
+      const ps =
+        '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; ' +
+        '$t = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02); ' +
+        "$x = $t.GetElementsByTagName('text'); " +
+        "$null = $x.Item(0).AppendChild($t.CreateTextNode('ccswitch')); " +
+        `$null = $x.Item(1).AppendChild($t.CreateTextNode('${q(body)}')); ` +
+        "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show([Windows.UI.Notifications.ToastNotification]::new($t))";
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else if (process.platform === 'linux') {
+      child = spawn('notify-send', ['ccswitch', body], { detached: true, stdio: 'ignore' });
+    }
+    if (child) {
+      child.on('error', () => {});
+      child.unref();
+    }
+  } catch {}
 }
 
 function addNotice(state, text, key) {
@@ -274,6 +311,7 @@ function addNotice(state, text, key) {
   state.notices.push({ at: now, text });
   state.notices = state.notices.slice(-5);
   log(`notice: ${text}`);
+  notifyDesktop(text);
 }
 
 // One notice per usage window: reset times are compared to the nearest 10 minutes.
@@ -526,11 +564,8 @@ function maybeRefreshUsage(state, cur, cfg) {
   if (r.startedAt && now - r.startedAt < everyMs) return; // asked recently
   const { exe, shell } = findClaudeExe();
   if (shell || !fs.existsSync(exe)) return; // no Claude Code binary found
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) if (!/^(CLAUDE|ANTHROPIC)/i.test(k)) env[k] = v;
-  if (ENV_CONFIG_DIR) env.CLAUDE_CONFIG_DIR = ENV_CONFIG_DIR;
+  const env = claudeChildEnv(ENV_CONFIG_DIR);
   if (process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
-  env.CCSWITCH_INTERNAL = '1'; // the ccswitch hooks inside that run do nothing
   try {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const child = spawn(exe, ['-p', '/usage', '--no-session-persistence'], {
@@ -548,6 +583,134 @@ function maybeRefreshUsage(state, cur, cfg) {
   } catch (e) {
     log(`could not start Claude Code to refresh usage: ${e.message}`);
   }
+}
+
+// Environment for a Claude Code run that ccswitch starts: none of the variables of the Claude Code
+// session a hook runs in, the given config folder, and a marker that makes ccswitch hooks there idle.
+function claudeChildEnv(configDir) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) if (!/^(CLAUDE|ANTHROPIC)/i.test(k)) env[k] = v;
+  if (configDir) env.CLAUDE_CONFIG_DIR = configDir;
+  env.CCSWITCH_INTERNAL = '1';
+  return env;
+}
+
+function runProcess(exe, args, { env, cwd, timeoutMs }) {
+  return new Promise((resolve) => {
+    let out = '';
+    let err = '';
+    let done = false;
+    let timedOut = false;
+    let child;
+    try {
+      child = spawn(exe, args, { env, cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      resolve({ code: null, stdout: '', stderr: e.message, timedOut: false });
+      return;
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill();
+      } catch {}
+    }, timeoutMs);
+    child.stdout.on('data', (d) => {
+      if (out.length < 20000) out += d;
+    });
+    child.stderr.on('data', (d) => {
+      if (err.length < 20000) err += d;
+    });
+    const finish = (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve({ code, stdout: out, stderr: err, timedOut });
+    };
+    child.on('error', (e) => {
+      err += e.message;
+      finish(null);
+    });
+    child.on('close', (code) => finish(code));
+  });
+}
+
+// Reads the usage of a saved account that is not in use, through Claude Code itself: Claude Code's
+// own "/usage" runs in a throwaway config folder holding only that account's sign-in, so the account
+// Claude Code is using is never touched. If Claude Code refreshes that sign-in on the way, the new
+// tokens are copied back into the vault right after (the old refresh token stops working).
+// Runs under the ccswitch lock, so no switch can install the same account meanwhile.
+async function probeAccount(vault, state, entry, exe) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ccswitch-probe-'));
+  try {
+    const sent = clone(entry.claudeAiOauth);
+    fs.writeFileSync(path.join(tmp, '.credentials.json'), JSON.stringify({ claudeAiOauth: sent }), { mode: 0o600 });
+    const profile = clone(entry.oauthAccount) || {
+      accountUuid: entry.accountUuid,
+      emailAddress: entry.email || undefined,
+      organizationUuid: sent ? sent.organizationUuid : undefined,
+    };
+    fs.writeFileSync(path.join(tmp, '.claude.json'), JSON.stringify({ oauthAccount: profile, hasCompletedOnboarding: true }, null, 2));
+    const r = await runProcess(exe, ['-p', '/usage', '--no-session-persistence'], {
+      env: claudeChildEnv(tmp),
+      cwd: tmp,
+      timeoutMs: 60000,
+    });
+    let after = null;
+    try {
+      after = readJson(path.join(tmp, '.credentials.json'), null);
+    } catch {}
+    const o = after && after.claudeAiOauth;
+    if (o && o.refreshToken && !same(o, sent)) {
+      entry.claudeAiOauth = clone(o);
+      saveVault(vault);
+      log(`Claude Code renewed the token of "${entry.label}" while reading its usage; saved`);
+    }
+    let gc = null;
+    try {
+      gc = readJson(path.join(tmp, '.claude.json'), null);
+    } catch {}
+    if (gc && gc.oauthAccount && gc.oauthAccount.accountUuid === entry.accountUuid && !same(gc.oauthAccount, entry.oauthAccount)) {
+      entry.oauthAccount = clone(gc.oauthAccount);
+      saveVault(vault);
+    }
+    const cu = gc && gc.cachedUsageUtilization;
+    if (!cu || cu.accountUuid !== entry.accountUuid || !cu.utilization || typeof cu.utilization !== 'object') {
+      const why = r.timedOut ? 'timed out' : `exit code ${r.code}`;
+      throw new Error(`Claude Code gave no usage figures (${why}): ${String(r.stdout || r.stderr).trim().split('\n')[0].slice(0, 160)}`);
+    }
+    const u = { ...parseUsage(cu.utilization, cu.fetchedAtMs), source: 'claude-code-probe' };
+    state.usage[entry.accountUuid] = u;
+    return u;
+  } finally {
+    try {
+      fs.rmSync(tmp, { recursive: true, force: true }); // deleting the folder does not revoke the sign-in
+    } catch {}
+  }
+}
+
+// Reads, in parallel, the usage of the given accounts whose figures are older than maxAgeMs.
+async function probeAccounts(ctx, entries, maxAgeMs) {
+  const now = Date.now();
+  const activeUuid = ctx.cur ? ctx.cur.uuid : null;
+  const todo = entries.filter((e) => {
+    if (e.accountUuid === activeUuid || e.needsLogin || loginEnded(e, now)) return false;
+    const u = ctx.state.usage[e.accountUuid];
+    return !u || now - u.fetchedAt > maxAgeMs;
+  });
+  if (!todo.length) return 0;
+  const { exe, shell } = findClaudeExe();
+  if (shell || !fs.existsSync(exe)) return 0;
+  await Promise.all(
+    todo.map(async (e) => {
+      try {
+        const u = await probeAccount(ctx.vault, ctx.state, e, exe);
+        log(`read the usage of "${e.label}" through Claude Code: 5h ${pct(u.fiveHour)}, 7d ${pct(u.sevenDay)}`);
+      } catch (err) {
+        log(`could not read the usage of "${e.label}": ${err.message}`);
+      }
+    }),
+  );
+  return todo.length;
 }
 
 // A turn just failed with a usage-limit error: the account is full until its window resets.
@@ -702,12 +865,21 @@ async function checkCore(ctx, opts) {
   const estimate = estimateActive(usage, state);
   if (usage) state.lastActivePct = estimate;
   const trigger = !!opts.authFailed || (!!usage && (estimate >= threshold || usage.sevenDay >= 100 || usage.maxPct >= 100));
-  if (!trigger) return { action: 'none', active, usage, estimate, threshold };
+  const probeMs = (toNum(cfg.probeMinutes) || 0) * 60000;
+  const others = () => {
+    const t = Date.now();
+    return sortedAccounts(vault).filter((e) => e.accountUuid !== active.accountUuid && !e.needsLogin && !loginEnded(e, t));
+  };
+  if (!trigger) {
+    // Getting close: read the other accounts' usage now, so the switch can go straight to the right one.
+    if (probeMs && opts.allowSlow && !opts.dryRun && usage && estimate >= cfg.prepareAt) await probeAccounts(ctx, others(), probeMs);
+    return { action: 'none', active, usage, estimate, threshold };
+  }
+  // Never guess: read the real usage of any account whose figures are missing or old.
+  if (probeMs) await probeAccounts(ctx, others(), probeMs);
 
   const now = Date.now();
-  const candidates = sortedAccounts(vault)
-    .filter((e) => e.accountUuid !== active.accountUuid && !e.needsLogin && !loginEnded(e, now))
-    .map((entry) => ({ entry, usage: effectiveUsage(state.usage[entry.accountUuid], now) }));
+  const candidates = others().map((entry) => ({ entry, usage: effectiveUsage(state.usage[entry.accountUuid], now) }));
   if (!candidates.length) {
     const why = `"${active.label}" is ${opts.authFailed ? 'signed out' : `at ${pct(usage && usage.fiveHour)} of its 5-hour limit`} and there is no other account to switch to (add one with: ccswitch login --email <address>)`;
     notice(`ccswitch: ${why}`, `noother:${active.accountUuid}:${resetKey(usage && usage.fiveHourResetsAt)}`);
@@ -832,7 +1004,8 @@ async function cmdHook() {
         await runCheck({ force: true, fromHook: true, authFailed: true, reason: 'Claude Code could not sign in', lockWaitMs: 20000 });
       }
     } else if (isDue(loadState())) {
-      await runCheck({ fromHook: true, reason: event || 'hook', lockWaitMs: 0 });
+      // PostToolBatch hooks run in the background, so only they may take time to read other accounts ahead.
+      await runCheck({ fromHook: true, allowSlow: event === 'PostToolBatch', reason: event || 'hook', lockWaitMs: 0 });
     }
     if (event === 'UserPromptSubmit' || event === 'StopFailure') message = await takeNotices();
   } catch (e) {
@@ -866,13 +1039,22 @@ function automaticSwitchingText() {
   return 'Automatic switching is ON. Turn it off with: ccswitch off';
 }
 
-async function cmdStatus() {
+async function cmdStatus(opts = {}) {
   const cfg = loadConfig();
-  const r = await withOwnLock(30000, async () => {
+  const r = await withOwnLock(90000, async () => {
     const vault = loadVault();
     const state = loadState();
     const { cur } = await reconcile(vault);
     absorbClaudeCodeUsage(state, cur);
+    if (!opts.quick) {
+      const ctx = { vault, state, cfg, cur };
+      const staleMs = 5 * 60000;
+      const stale = sortedAccounts(vault).filter(
+        (e) => e.accountUuid !== cur.uuid && !e.needsLogin && !loginEnded(e) && (!state.usage[e.accountUuid] || Date.now() - state.usage[e.accountUuid].fetchedAt > staleMs),
+      );
+      if (stale.length) console.log(`Asking Claude Code for the usage of ${stale.length} other account(s)... (skip with --quick)\n`);
+      await probeAccounts(ctx, stale, staleMs);
+    }
     saveState(state);
     return { vault, state, activeUuid: cur.uuid };
   });
@@ -1143,7 +1325,7 @@ function cmdUninstall() {
 
 const HELP = `ccswitch: switch Claude Code between your Claude accounts automatically.
 
-  ccswitch status                      every account's 5-hour and 7-day usage
+  ccswitch status [--quick]            every account's 5-hour and 7-day usage (--quick: no fresh read)
   ccswitch add [--label NAME]          save the account Claude Code is signed in with now
   ccswitch login [--email ADDRESS] [--label NAME]
                                        add (or renew) another account: one browser sign-in
@@ -1169,6 +1351,7 @@ function parseArgs(argv) {
     const m = /^--(label|email|threshold)(?:=(.*))?$/.exec(a);
     if (m) opts[m[1]] = m[2] !== undefined ? m[2] : argv[++i];
     else if (a === '--dry-run') opts.dryRun = true;
+    else if (a === '--quick') opts.quick = true;
     else args.push(a);
   }
   if (opts.threshold !== undefined && toNum(opts.threshold) === null) throw new Error('--threshold needs a number');
@@ -1194,7 +1377,11 @@ async function main() {
   switch (command) {
     case 'status':
     case 'ls':
-      return cmdStatus();
+      return cmdStatus(opts);
+    case 'test-notification':
+      notifyDesktop('ccswitch: test notification - desktop notifications work');
+      console.log('Sent a test notification. If none appears, check Windows notification settings (Focus assist / Do not disturb).');
+      return undefined;
     case 'add':
     case 'import':
       return cmdAdd(opts);

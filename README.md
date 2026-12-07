@@ -70,7 +70,8 @@ There's nothing to start. ccswitch checks at three moments:
 - while Claude works through a task;
 - right away if a reply stops at the limit.
 
-When it switches, Claude Code shows a line like:
+When it switches, you get a desktop notification, and Claude Code shows a line like this on your next
+message:
 
 ```
 ccswitch: switched Claude account "main" (5h 96%) -> "acc2" (5h 3%)
@@ -80,7 +81,8 @@ If a reply stopped at the limit, just send **continue**.
 
 | Command | What it does |
 |---|---|
-| `status` | Every account's 5-hour and 7-day usage, reset times, and when its sign-in ends |
+| `status` | Every account's 5-hour and 7-day usage, reset times, and when its sign-in ends. Reads fresh figures through Claude Code; add `--quick` to skip that. |
+| `test-notification` | Shows a test desktop notification |
 | `off` / `on` | Stops or resumes automatic switching. While off, the current account is used until its limit. |
 | `switch <name or number>` | Switches now |
 | `check --dry-run` | Shows what it would do right now, without doing it |
@@ -99,6 +101,9 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 | `minGain` | 5 | Only switch to an account at least this many points below the threshold |
 | `weeklyMax` | 99 | Skip accounts whose 7-day usage is at or above this % |
 | `refreshMinutes` | 5 | While you work, how often Claude Code re-reads your usage (0 = never) |
+| `probeMinutes` | 15 | Before a switch, re-read another account's usage if its figure is older than this (0 = never) |
+| `prepareAt` | 80 | From this 5-hour %, read the other accounts' usage ahead of time |
+| `notifications` | true | Show a desktop notification when it switches |
 
 ## How it works
 
@@ -108,10 +113,14 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
   `/usage` command hidden in the background every 5 minutes (`claude -p "/usage"`). That command
   doesn't ask the model and uses no quota. Between refreshes, ccswitch estimates from how fast usage
   has been rising.
-- **Choosing an account:** ccswitch compares all the other accounts at once and picks the one with the
-  lowest 5-hour usage. It skips accounts near a limit or whose sign-in has ended. A new account counts
-  as unused, and a window counts as 0% once its reset time has passed. If every account is near its
-  limit, it stays put and tells you which one resets first.
+- **Other accounts' usage is read, not guessed.** Before switching, ccswitch has Claude Code read the
+  real usage of every other account whose figures are missing or more than 15 minutes old. It runs
+  Claude Code's `/usage` in a temporary folder that holds only that account's sign-in, so the account
+  you are using is never touched. From 80% it already does this in the background, so the switch at
+  95% is instant.
+- **Choosing an account:** ccswitch compares all the other accounts and picks the one with the lowest
+  5-hour usage. It skips accounts near their 5-hour or 7-day limit or whose sign-in has ended. If every
+  account is near its limit, it stays put and tells you which one resets first.
 - **A switch** writes the chosen account's sign-in into `~/.claude/.credentials.json` and its profile
   into `~/.claude.json`. Claude Code picks the change up on its own and refreshes expired tokens as
   usual.
@@ -123,7 +132,6 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 - Usage figures can be up to 5 minutes old, so a very heavy task can still hit 100% first. The reply then
   stops, ccswitch switches at once, and you send "continue". If this happens often, set `threshold`
   to 90.
-- Usage on claude.ai for an account not in use is seen only once Claude Code uses that account again.
 - Switching in the middle of a conversation re-sends it to the new account without the prompt cache,
   which uses a little more of that account's quota.
 - A saved sign-in ends about 4 weeks after it was made; that limit is Claude Code's. Renew it with
@@ -137,6 +145,7 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 | `ccswitch` is "not recognized" in PowerShell | Use `node ccswitch.js ...` or `.\ccswitch ...` inside the folder, or add the folder to PATH (see above) |
 | No switch happens | Run `node ccswitch.js status`: is automatic switching ON? Did you reload VS Code after `install`? |
 | An account says "sign it in again" | `node ccswitch.js login --email <that account>` |
+| No desktop notification | Run `node ccswitch.js test-notification`. If nothing appears, turn off Focus assist / Do not disturb in Windows. |
 | Something looks wrong | Read the log at `~/.ccswitch/ccswitch.log` |
 
 ## Undo
