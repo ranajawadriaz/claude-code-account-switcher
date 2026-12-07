@@ -1,0 +1,13 @@
+# ccswitch keeps saved sign-ins in ~/.ccswitch, outside this folder.
+# These patterns keep them out of git if they are ever copied in here.
+accounts.json
+accounts.json.bak
+state.json
+config.json
+*.log
+.credentials.json
+.claude.json
+backup/
+
+node_modules/
+.env

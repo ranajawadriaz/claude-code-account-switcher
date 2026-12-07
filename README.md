@@ -1,5 +1,6 @@
-# ccswitch
+# ccswitch: Claude Code account switcher
 
+[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Node.js 18+](https://img.shields.io/badge/node-%3E%3D18-339933?logo=node.js&logoColor=white)
 ![Windows | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6)
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
@@ -145,6 +146,10 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 - Copies of Claude Code's `.credentials.json` and `.claude.json` from before the first switch are in
   `~/.ccswitch/backup/original/`.
 - Deleting the `~/.ccswitch` folder forgets every saved sign-in.
+
+## License
+
+[MIT](LICENSE)
 
 ## Disclaimer
 
