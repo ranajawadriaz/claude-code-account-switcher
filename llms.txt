@@ -1,0 +1,33 @@
+# ccswitch (claude-code-auto-switcher)
+
+> Automatic account switcher for Claude Code, for the VS Code extension and the CLI on Windows and Linux. When the Claude account in use reaches 90% of its 5-hour usage limit, ccswitch moves Claude Code to the saved account with the most quota left. It never signs out or opens a browser, and if a reply stops at the limit, Claude carries on by itself.
+
+ccswitch is a single Node.js file (Node 18+, no dependencies, MIT license) that runs as Claude Code hooks. Nothing runs in the background. It never calls Anthropic's APIs itself: it moves Claude Code's own credential files and starts Claude Code's own commands (`claude auth login`, `claude -p "/usage"`).
+
+Key facts:
+
+- Install: `npm install -g claude-code-auto-switcher` (command: `ccswitch`), or download the repository and run `node ccswitch.js`.
+- Setup: `ccswitch add` (the account signed in now), `ccswitch login --email <address>` (each other account, one browser sign-in), `ccswitch install` (adds the hooks), then reload VS Code.
+- Commands: `status`, `add`, `login`, `switch <name>`, `check --dry-run`, `on`, `off`, `install`, `uninstall`, `rename`, `remove`, `test-notification`.
+- Settings, in `~/.ccswitch/config.json`:
+  - `threshold` 90
+  - `minGain` 5
+  - `weeklyMax` 99
+  - `refreshMinutes` 5
+  - `probeMinutes` 15
+  - `prepareAt` 80
+  - `notifications` true
+- Why switching needs no re-login: Claude Code's own "Sign out" and "Switch account" revoke the sign-in of the account you leave. ccswitch signs each account in separately and never signs out.
+- Platforms: Windows and Linux. Not macOS, where Claude Code keeps its sign-in in the Keychain.
+- Not affiliated with Anthropic.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/ranajawadriaz/claude-code-account-switcher/main/README.md): setup, daily use, settings, how it works, limits, troubleshooting
+- [Source code](https://raw.githubusercontent.com/ranajawadriaz/claude-code-account-switcher/main/ccswitch.js): the whole tool, a single commented file
+
+## Optional
+
+- [Website](https://ranajawadriaz.github.io/claude-code-account-switcher/): overview and FAQ
+- [npm package](https://www.npmjs.com/package/claude-code-auto-switcher): `claude-code-auto-switcher`
+- [License](https://raw.githubusercontent.com/ranajawadriaz/claude-code-account-switcher/main/LICENSE): MIT

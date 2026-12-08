@@ -1,5 +1,6 @@
-# ccswitch: Claude Code account switcher
+# ccswitch: automatic Claude Code account switcher
 
+[![npm](https://img.shields.io/npm/v/claude-code-auto-switcher?color=cb3837&logo=npm)](https://www.npmjs.com/package/claude-code-auto-switcher)
 [![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 ![Node.js 18+](https://img.shields.io/badge/node-%3E%3D18-339933?logo=node.js&logoColor=white)
 ![Windows | Linux](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-0078D6)
@@ -7,10 +8,10 @@
 ![Claude Code 2.1](https://img.shields.io/badge/Claude%20Code-2.1.x-D97757)
 
 **Automatic account switching for Claude Code.** When the Claude account you are using reaches 90% of
-its 5-hour limit, ccswitch moves Claude Code to your account with the most quota left. When usage is
-climbing fast, it switches a little earlier. You don't
-click "Switch account" and you don't sign in through the browser again. It works in the VS Code
-extension and the CLI, including chats that are already open.
+its 5-hour usage limit, ccswitch moves Claude Code to your account with the most quota left. When usage
+is climbing fast, it switches a little earlier. You don't click "Switch account" and you don't sign in
+through the browser again. It works in the VS Code extension and the CLI, including chats that are
+already open. **[Website](https://ranajawadriaz.github.io/claude-code-account-switcher/)**
 
 - Hooks inside Claude Code do the checking, so there is no background program to start each day.
 - Each account is signed in once and never revoked.
@@ -26,18 +27,20 @@ extension and the CLI, including chats that are already open.
 
 ## Quick start
 
-1. **Put the folder somewhere permanent**, for example `C:\tools\ccswitch`. Open a terminal in it. In
-   VS Code that is Terminal > New Terminal, then `cd C:\tools\ccswitch`.
+1. **Install** (in any terminal; in VS Code use Terminal > New Terminal):
+   ```
+   npm install -g claude-code-auto-switcher
+   ```
 
 2. **Sign in to Claude Code normally once** (any of your accounts), then save that account:
    ```
-   node ccswitch.js add --label main
+   ccswitch add --label main
    ```
 
 3. **Add every other account.** A browser opens once per account; sign in with that account:
    ```
-   node ccswitch.js login --email second@gmail.com --label acc2
-   node ccswitch.js login --email third@gmail.com --label acc3
+   ccswitch login --email second@gmail.com --label acc2
+   ccswitch login --email third@gmail.com --label acc3
    ```
    The email only fills in the sign-in page. The label is any short name you like, without spaces.
    If the browser signs you in as the wrong account, open the link the terminal prints in a private
@@ -45,21 +48,23 @@ extension and the CLI, including chats that are already open.
 
 4. **Turn it on**, then reload VS Code (Ctrl+Shift+P > "Developer: Reload Window"):
    ```
-   node ccswitch.js install
+   ccswitch install
    ```
 
 5. **Check that every account is there:**
    ```
-   node ccswitch.js status
+   ccswitch status
    ```
 
 > [!IMPORTANT]
 > From now on, don't use the extension's **Sign out** or **Switch account**. They cancel the sign-in of
 > the account you leave, which is why switching used to need the browser every time. To switch by
-> hand, use `node ccswitch.js switch <name>`.
+> hand, use `ccswitch switch <name>`.
 
-**Shorter commands (optional).** Inside the folder, PowerShell also accepts `.\ccswitch status`. To type
-`ccswitch status` from any folder, add the folder to your PATH once and restart VS Code:
+**Without npm.** Download this repository to a permanent folder, for example `C:\tools\ccswitch`, and
+type `node ccswitch.js` wherever this page says `ccswitch`. Inside that folder, PowerShell also accepts
+`.\ccswitch`. To type just `ccswitch` from any folder, add the folder to your PATH once and restart
+VS Code:
 ```powershell
 $p = [Environment]::GetEnvironmentVariable('Path','User'); [Environment]::SetEnvironmentVariable('Path', "$p;C:\tools\ccswitch", 'User')
 ```
@@ -95,7 +100,7 @@ account is full, this happens at most twice per chat in 10 minutes. If it doesn'
 | `remove <name>` | Forgets an account |
 | `install` / `uninstall` | Adds or removes the Claude Code hooks |
 
-Each of these goes after `node ccswitch.js`, for example `node ccswitch.js status`.
+Each of these goes after `ccswitch`, for example `ccswitch status`.
 
 **Settings** are in `%USERPROFILE%\.ccswitch\config.json` (`~/.ccswitch/config.json` on Linux):
 
@@ -151,15 +156,41 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 
 | Problem | Fix |
 |---|---|
-| `ccswitch` is "not recognized" in PowerShell | Use `node ccswitch.js ...` or `.\ccswitch ...` inside the folder, or add the folder to PATH (see above) |
-| No switch happens | Run `node ccswitch.js status`: is automatic switching ON? Did you reload VS Code after `install`? |
-| An account says "sign it in again" | `node ccswitch.js login --email <that account>` |
-| No desktop notification | Run `node ccswitch.js test-notification`. If nothing appears, turn off Focus assist / Do not disturb in Windows. |
+| `ccswitch` is "not recognized" | Installed with npm: open a new terminal (or restart VS Code). Downloaded the folder: use `node ccswitch.js ...`, or add the folder to PATH (see above) |
+| No switch happens | Run `ccswitch status`: is automatic switching ON? Did you reload VS Code after `install`? |
+| An account says "sign it in again" | `ccswitch login --email <that account>` |
+| No desktop notification | Run `ccswitch test-notification`. If nothing appears, turn off Focus assist / Do not disturb in Windows. |
 | Something looks wrong | Read the log at `~/.ccswitch/ccswitch.log` |
+
+## FAQ
+
+**How do I switch Claude Code accounts automatically?**
+Install ccswitch (`npm install -g claude-code-auto-switcher`) and save each account once: `ccswitch add`,
+then `ccswitch login --email` for every other account. Then run `ccswitch install`. From then on it switches at
+90% of the 5-hour limit to the account with the most quota left.
+
+**Why does Claude Code make me log in again every time I switch accounts?**
+Claude Code's own Sign out and Switch account cancel the sign-in of the account you leave, so going back
+needs the browser again. ccswitch signs each account in separately and never signs out.
+
+**Does it work with the Claude Code VS Code extension?**
+Yes, and with the CLI. Chats that are already open pick up the new account by themselves.
+
+**What happens when a reply hits the usage limit?**
+ccswitch switches to an account with room in the same second, and Claude carries on with the task by
+itself in every window that stopped.
+
+**Does ccswitch use my quota or send my tokens anywhere?**
+No. It never contacts Anthropic itself. It reads usage through Claude Code's own `/usage` command, which
+doesn't use the model or quota, and only moves Claude Code's own files. Saved sign-ins stay on your
+computer.
+
+**Does it work on macOS?**
+Not yet. On macOS, Claude Code keeps its sign-in in the Keychain.
 
 ## Undo
 
-- `node ccswitch.js uninstall` removes the hooks. A backup of your settings file stays as
+- `ccswitch uninstall` removes the hooks. A backup of your settings file stays as
   `settings.json.ccswitch-backup`.
 - Copies of Claude Code's `.credentials.json` and `.claude.json` from before the first switch are in
   `~/.ccswitch/backup/original/`.

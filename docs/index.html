@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ccswitch: Automatic Claude Code Account Switcher</title>
+<meta name="description" content="Free, open-source tool that switches Claude Code to your account with the most quota left before the 5-hour usage limit. No re-login. VS Code and CLI.">
+<link rel="canonical" href="https://ranajawadriaz.github.io/claude-code-account-switcher/">
+<meta name="robots" content="index, follow">
+<!-- Google Search Console: paste the verification tag Google gives you on the next line -->
+<!-- <meta name="google-site-verification" content="YOUR-CODE"> -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="ccswitch">
+<meta property="og:title" content="ccswitch: Automatic Claude Code Account Switcher">
+<meta property="og:description" content="Switches Claude Code to your account with the most quota left before the 5-hour limit. No re-login, and Claude carries on by itself. VS Code extension and CLI, Windows and Linux.">
+<meta property="og:url" content="https://ranajawadriaz.github.io/claude-code-account-switcher/">
+<meta property="og:image" content="https://ranajawadriaz.github.io/claude-code-account-switcher/og.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="ccswitch: automatic Claude Code account switcher">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="ccswitch: Automatic Claude Code Account Switcher">
+<meta name="twitter:description" content="Switches Claude Code to your account with the most quota left before the 5-hour limit. No re-login. VS Code and CLI.">
+<meta name="twitter:image" content="https://ranajawadriaz.github.io/claude-code-account-switcher/og.png">
+<link rel="alternate" type="text/markdown" title="llms.txt" href="https://ranajawadriaz.github.io/claude-code-account-switcher/llms.txt">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "ccswitch",
+  "alternateName": ["claude-code-auto-switcher", "Claude Code account switcher"],
+  "description": "Automatic account switcher for Claude Code. When the Claude account in use nears its 5-hour usage limit, it moves Claude Code to the saved account with the most quota left, without signing out or opening a browser.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Windows, Linux",
+  "softwareRequirements": "Node.js 18 or newer; Claude Code 2.1",
+  "url": "https://ranajawadriaz.github.io/claude-code-account-switcher/",
+  "downloadUrl": "https://www.npmjs.com/package/claude-code-auto-switcher",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+  "author": { "@type": "Person", "name": "Rana Jawad Riaz", "url": "https://github.com/ranajawadriaz" },
+  "sameAs": [
+    "https://github.com/ranajawadriaz/claude-code-account-switcher",
+    "https://www.npmjs.com/package/claude-code-auto-switcher"
+  ],
+  "image": "https://ranajawadriaz.github.io/claude-code-account-switcher/og.png"
+}
+</script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    { "@type": "Question", "name": "How do I switch Claude Code accounts automatically?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Install ccswitch with npm install -g claude-code-auto-switcher, save each account once (ccswitch add, then ccswitch login --email for every other account) and run ccswitch install. From then on it switches at 90% of the 5-hour limit to the account with the most quota left." } },
+    { "@type": "Question", "name": "Why does Claude Code make me log in again every time I switch accounts?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Claude Code's own Sign out and Switch account cancel the sign-in of the account you leave, so going back needs the browser again. ccswitch signs each account in separately and never signs out, so switching needs no browser." } },
+    { "@type": "Question", "name": "Does it work with the Claude Code VS Code extension?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes. It works with the VS Code extension and the Claude Code CLI, and chats that are already open pick up the new account by themselves." } },
+    { "@type": "Question", "name": "What happens when a reply hits the usage limit?",
+      "acceptedAnswer": { "@type": "Answer", "text": "ccswitch switches to an account with room in the same second, and Claude carries on with the task by itself in every window that stopped." } },
+    { "@type": "Question", "name": "Does ccswitch use my quota or send my tokens anywhere?",
+      "acceptedAnswer": { "@type": "Answer", "text": "No. ccswitch never contacts Anthropic itself. It reads usage through Claude Code's own /usage command, which does not use the model or quota, and only moves Claude Code's own files. Saved sign-ins stay on your computer." } },
+    { "@type": "Question", "name": "Does it work on macOS?",
+      "acceptedAnswer": { "@type": "Answer", "text": "Not yet. ccswitch supports Windows and Linux, where Claude Code keeps its sign-in in a file. On macOS Claude Code uses the Keychain." } }
+  ]
+}
+</script>
+<style>
+  :root { --bg:#0e111a; --panel:#151b28; --text:#e9edf3; --muted:#a8b3c4; --accent:#38bdf8; --code:#0b1220; --border:#243047; }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#f7f9fc; --panel:#ffffff; --text:#111827; --muted:#4b5563; --accent:#0369a1; --code:#eef2f7; --border:#d9e1ec; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .wrap { max-width: 880px; margin: 0 auto; padding: 0 22px; }
+  header { padding: 72px 0 40px; }
+  h1 { font-size: clamp(34px, 5vw, 52px); line-height:1.1; margin:0 0 14px; }
+  h1 span { color: var(--accent); }
+  .lead { font-size: 20px; color: var(--muted); margin: 0 0 28px; max-width: 720px; }
+  .buttons a { display:inline-block; margin:0 10px 10px 0; padding:11px 18px; border-radius:10px; border:1px solid var(--border); color:var(--text); text-decoration:none; font-weight:600; }
+  .buttons a.primary { background:var(--accent); border-color:var(--accent); color:#04121c; }
+  h2 { font-size: 26px; margin: 48px 0 14px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:14px; }
+  .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px 18px; }
+  .card b { display:block; margin-bottom:4px; }
+  .card p { margin:0; color:var(--muted); font-size:15.5px; }
+  pre { background:var(--code); border:1px solid var(--border); border-radius:10px; padding:14px 16px; overflow-x:auto; font:15px/1.55 Consolas, "SF Mono", Menlo, monospace; }
+  code { font-family: Consolas, "SF Mono", Menlo, monospace; }
+  ol li, ul li { margin: 6px 0; }
+  details { background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 16px; margin:10px 0; }
+  summary { cursor:pointer; font-weight:600; }
+  details p { color:var(--muted); margin:10px 0 2px; }
+  footer { margin: 56px 0 40px; padding-top: 18px; border-top:1px solid var(--border); color:var(--muted); font-size:15px; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>ccswitch: <span>automatic</span> Claude Code account switcher</h1>
+  <p class="lead">Have several Claude Pro or Team accounts? When the one you are using nears its 5-hour usage limit,
+    ccswitch moves Claude Code to the account with the most quota left. No "Switch account", no browser sign-in,
+    and Claude carries on with your task.</p>
+  <div class="buttons">
+    <a class="primary" href="https://github.com/ranajawadriaz/claude-code-account-switcher">View on GitHub</a>
+    <a href="https://www.npmjs.com/package/claude-code-auto-switcher">npm package</a>
+    <a href="#install">Quick start</a>
+  </div>
+</header>
+
+<main>
+<section aria-labelledby="features">
+  <h2 id="features">What it does</h2>
+  <div class="grid">
+    <div class="card"><b>Switches before the limit</b><p>At 90% of the 5-hour limit, or earlier when usage climbs fast, it picks the account with the most quota left.</p></div>
+    <div class="card"><b>No re-login, ever</b><p>Each account is signed in once and never signed out, so switching never needs the browser.</p></div>
+    <div class="card"><b>Carries on by itself</b><p>If a reply still stops at the limit, it switches in the same second and Claude continues in every window.</p></div>
+    <div class="card"><b>Real usage figures</b><p>Reads every account's usage through Claude Code's own <code>/usage</code>, which uses no quota.</p></div>
+    <div class="card"><b>VS Code and CLI</b><p>Works in the Claude Code VS Code extension and the CLI, including chats that are already open.</p></div>
+    <div class="card"><b>Tiny and local</b><p>One Node.js file, no dependencies, MIT licensed. Your sign-ins stay on your computer.</p></div>
+  </div>
+</section>
+
+<section aria-labelledby="install">
+  <h2 id="install">Quick start</h2>
+  <p>Needs Windows or Linux, Node.js 18+ and Claude Code 2.1 (VS Code extension or CLI).</p>
+  <ol>
+    <li>Install:
+      <pre>npm install -g claude-code-auto-switcher</pre></li>
+    <li>Sign in to Claude Code normally once, then save that account:
+      <pre>ccswitch add --label main</pre></li>
+    <li>Add each other account (one browser sign-in each, the last one it ever needs):
+      <pre>ccswitch login --email second@gmail.com --label acc2</pre></li>
+    <li>Turn it on, then reload VS Code:
+      <pre>ccswitch install</pre></li>
+    <li>Check every account and its usage:
+      <pre>ccswitch status</pre></li>
+  </ol>
+  <p>From then on, don't use the extension's <b>Sign out</b> or <b>Switch account</b>; they cancel the sign-in of the account you leave.
+    Stop and resume automatic switching any time with <code>ccswitch off</code> and <code>ccswitch on</code>.</p>
+</section>
+
+<section aria-labelledby="how">
+  <h2 id="how">How it works</h2>
+  <ul>
+    <li><b>Hooks inside Claude Code</b> check usage when you send a message, while Claude works through a task, and right away if a reply stops at the limit. There is no background program to start.</li>
+    <li><b>Usage comes from Claude Code itself</b>, refreshed every few minutes, and every minute near the limit. Between refreshes ccswitch estimates from how fast usage is rising.</li>
+    <li><b>A switch</b> writes the chosen account's sign-in into Claude Code's credentials file. Claude Code picks it up by itself and refreshes tokens as usual.</li>
+    <li><b>ccswitch never contacts Anthropic</b>; it only moves Claude Code's files and starts Claude Code's own commands.</li>
+  </ul>
+</section>
+
+<section aria-labelledby="faq">
+  <h2 id="faq">FAQ</h2>
+  <details><summary>How do I switch Claude Code accounts automatically?</summary>
+    <p>Install ccswitch with <code>npm install -g claude-code-auto-switcher</code>, save each account once (<code>ccswitch add</code>, then <code>ccswitch login --email</code> for every other account) and run <code>ccswitch install</code>. From then on it switches at 90% of the 5-hour limit to the account with the most quota left.</p></details>
+  <details><summary>Why does Claude Code make me log in again every time I switch accounts?</summary>
+    <p>Claude Code's own Sign out and Switch account cancel the sign-in of the account you leave, so going back needs the browser again. ccswitch signs each account in separately and never signs out, so switching needs no browser.</p></details>
+  <details><summary>Does it work with the Claude Code VS Code extension?</summary>
+    <p>Yes. It works with the VS Code extension and the Claude Code CLI, and chats that are already open pick up the new account by themselves.</p></details>
+  <details><summary>What happens when a reply hits the usage limit?</summary>
+    <p>ccswitch switches to an account with room in the same second, and Claude carries on with the task by itself in every window that stopped.</p></details>
+  <details><summary>Does ccswitch use my quota or send my tokens anywhere?</summary>
+    <p>No. ccswitch never contacts Anthropic itself. It reads usage through Claude Code's own <code>/usage</code> command, which does not use the model or quota, and only moves Claude Code's own files. Saved sign-ins stay on your computer.</p></details>
+  <details><summary>Does it work on macOS?</summary>
+    <p>Not yet. ccswitch supports Windows and Linux, where Claude Code keeps its sign-in in a file. On macOS Claude Code uses the Keychain.</p></details>
+</section>
+</main>
+
+<footer>
+  <p>ccswitch is free and open source under the <a href="https://github.com/ranajawadriaz/claude-code-account-switcher/blob/main/LICENSE">MIT license</a>.
+    Source, issues and full docs: <a href="https://github.com/ranajawadriaz/claude-code-account-switcher">github.com/ranajawadriaz/claude-code-account-switcher</a>.
+    For AI assistants: <a href="llms.txt">llms.txt</a>.</p>
+  <p>Not affiliated with Anthropic. Using it is up to you under Anthropic's
+    <a href="https://code.claude.com/docs/en/legal-and-compliance">terms for Claude Code</a>.</p>
+</footer>
+</div>
+</body>
+</html>

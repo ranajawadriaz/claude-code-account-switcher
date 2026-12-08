@@ -1,0 +1,46 @@
+{
+  "name": "claude-code-auto-switcher",
+  "version": "1.0.0",
+  "description": "Automatic account switcher for Claude Code: moves to your Claude account with the most quota left before the 5-hour usage limit. No re-login, continues by itself. VS Code extension and CLI, Windows and Linux.",
+  "bin": {
+    "ccswitch": "ccswitch.js",
+    "claude-code-auto-switcher": "ccswitch.js"
+  },
+  "files": [
+    "ccswitch.js",
+    "README.md",
+    "LICENSE",
+    "llms.txt"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "win32",
+    "linux"
+  ],
+  "keywords": [
+    "claude",
+    "claude-code",
+    "anthropic",
+    "account-switcher",
+    "auto-switch",
+    "multi-account",
+    "usage-limit",
+    "rate-limit",
+    "claude-pro",
+    "vscode",
+    "cli",
+    "developer-tools"
+  ],
+  "homepage": "https://ranajawadriaz.github.io/claude-code-account-switcher/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ranajawadriaz/claude-code-account-switcher.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ranajawadriaz/claude-code-account-switcher/issues"
+  },
+  "license": "MIT",
+  "author": "Rana Jawad Riaz (https://github.com/ranajawadriaz)"
+}
