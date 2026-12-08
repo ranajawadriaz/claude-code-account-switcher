@@ -49,7 +49,7 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backup', 'original');
 const SCRIPT_PATH = __filename;
 
 const DEFAULT_CONFIG = {
-  threshold: 95, // switch when the active account's 5-hour usage reaches this percent
+  threshold: 90, // switch when the active account's 5-hour usage reaches this percent
   minGain: 5, // only switch to an account at least this many points below the threshold
   weeklyMax: 99, // never switch to an account whose 7-day usage is at or above this percent
   refreshMinutes: 5, // while you work, have Claude Code re-read its usage this often (0 = never)
@@ -60,13 +60,16 @@ const DEFAULT_CONFIG = {
 
 const MIN_CHECK_GAP_MS = 5000; // hooks fire often; checking more than every 5 s gains nothing
 const ACTIVE_GAP_CAP_MS = 3 * 60 * 1000; // a longer pause between hook events counts as idle time
+const FAST_REFRESH_MS = 65 * 1000; // near the limit, fresh figures every ~minute (Claude Code writes at most once a minute)
+const LOOKAHEAD_MIN = 1; // switch early if the current pace would pass the threshold within this many minutes
+const REWAKES_PER_SESSION = 2; // automatic "continue" after a limit stop: at most this many per session per 10 minutes
 const HOUR = 3600 * 1000;
 const DAY = 24 * HOUR;
 const BUSY = Symbol('busy');
 const HOOK_EVENTS = [
   ['UserPromptSubmit', { timeout: 30 }],
   ['PostToolBatch', { async: true, timeout: 60 }],
-  ['StopFailure', { timeout: 60 }],
+  ['StopFailure', { asyncRewake: true, timeout: 120 }], // exit code 2 wakes Claude up to continue
 ];
 
 // ---------------------------------------------------------------- small helpers
@@ -540,14 +543,16 @@ function pctWithEstimate(usage, estimate) {
 // itself fetch it more often: its own "/usage" command runs headless (claude -p "/usage") without
 // asking the model and writes the fresh figure to ~/.claude.json. ccswitch only starts Claude Code;
 // Claude Code does the request with its own sign-in. Runs in the background, never blocks a hook.
-function maybeRefreshUsage(state, cur, cfg) {
-  const everyMs = (toNum(cfg.refreshMinutes) || 0) * 60000;
-  if (!everyMs || !cur || !cur.uuid || process.env.CCSWITCH_INTERNAL) return;
+function maybeRefreshUsage(state, cur, cfg, estimate) {
+  const slowMs = (toNum(cfg.refreshMinutes) || 0) * 60000;
+  if (!slowMs || !cur || !cur.uuid || process.env.CCSWITCH_INTERNAL) return;
+  // Near the limit one heavy reply can use several percent: refresh about every minute there.
+  const everyMs = toNum(estimate) !== null && estimate >= cfg.prepareAt ? Math.min(FAST_REFRESH_MS, slowMs) : slowMs;
   const r = state.refresh && typeof state.refresh === 'object' ? state.refresh : (state.refresh = {});
   if (r.disabled) return;
   const now = Date.now();
-  // Did the last run work? It should have left a newer figure behind.
-  if (r.startedAt && !r.verified && now - r.startedAt > 90000) {
+  // Did the last run work? It should have left a newer figure behind (a run takes about 10 s).
+  if (r.startedAt && !r.verified && now - r.startedAt > 45000) {
     r.verified = true;
     const cu = cur.gc && cur.gc.cachedUsageUtilization;
     const worked = !!cu && toNum(cu.fetchedAtMs) >= r.startedAt - 60000;
@@ -851,10 +856,21 @@ async function checkCore(ctx, opts) {
   ctx.cur = cur;
   if (active && state.activeUuid && state.activeUuid !== active.accountUuid) state.activeMs = 0; // switched elsewhere
   absorbClaudeCodeUsage(state, cur);
-  if (opts.fromHook && !opts.dryRun) maybeRefreshUsage(state, cur, cfg);
   state.activeUuid = active ? active.accountUuid : null;
   if (!active) return { action: 'none', why: 'Claude Code is not signed in with a Claude subscription' };
 
+  if (opts.limitHit || opts.authFailed) {
+    // Several windows can stop at the same moment on the account that just ran out. If ccswitch has
+    // already switched for one of them, the others' stop belongs to the old account: don't blame the
+    // new one, just let those windows continue too.
+    const ls = state.lastSwitch;
+    const sinceSwitch = ls && ls.to === active.accountUuid ? Date.now() - ls.at : Infinity;
+    const fig = state.usage[active.accountUuid];
+    const newOneHasRoom = fig && fig.source !== 'limit-error' && ls && fig.fetchedAt >= ls.at && fig.fiveHour < 100;
+    if (sinceSwitch < 20000 || (sinceSwitch < 120000 && newOneHasRoom)) {
+      return { action: 'already-switched', active, to: active, usage: effectiveUsage(fig), threshold };
+    }
+  }
   if (opts.limitHit) markExhausted(state, active.accountUuid);
   if (opts.authFailed) {
     active.needsLogin = true;
@@ -864,7 +880,12 @@ async function checkCore(ctx, opts) {
   const usage = effectiveUsage(state.usage[active.accountUuid]);
   const estimate = estimateActive(usage, state);
   if (usage) state.lastActivePct = estimate;
-  const trigger = !!opts.authFailed || (!!usage && (estimate >= threshold || usage.sevenDay >= 100 || usage.maxPct >= 100));
+  if (opts.fromHook && !opts.dryRun) maybeRefreshUsage(state, cur, cfg, estimate);
+  // Usage can race: switch early if the current pace would pass the threshold before the next fresh figure.
+  const rate = usage ? toNum(usage.ratePerMin) || 0 : 0;
+  const projected = usage ? Math.min(100, estimate + rate * LOOKAHEAD_MIN) : null;
+  const trigger =
+    !!opts.authFailed || (!!usage && (projected >= threshold || usage.sevenDay >= 100 || usage.maxPct >= 100));
   const probeMs = (toNum(cfg.probeMinutes) || 0) * 60000;
   const others = () => {
     const t = Date.now();
@@ -872,8 +893,8 @@ async function checkCore(ctx, opts) {
   };
   if (!trigger) {
     // Getting close: read the other accounts' usage now, so the switch can go straight to the right one.
-    if (probeMs && opts.allowSlow && !opts.dryRun && usage && estimate >= cfg.prepareAt) await probeAccounts(ctx, others(), probeMs);
-    return { action: 'none', active, usage, estimate, threshold };
+    if (probeMs && opts.allowSlow && !opts.dryRun && usage && projected >= cfg.prepareAt) await probeAccounts(ctx, others(), probeMs);
+    return { action: 'none', active, usage, estimate, rate, threshold };
   }
   // Never guess: read the real usage of any account whose figures are missing or old.
   if (probeMs) await probeAccounts(ctx, others(), probeMs);
@@ -906,7 +927,7 @@ async function checkCore(ctx, opts) {
       reason: opts.reason,
       fromUsage: usage,
       fromEstimate: estimate,
-      suffix: opts.limitHit || opts.authFailed ? ' - send "continue" to pick up where it stopped' : '',
+      suffix: opts.limitHit || opts.authFailed ? ' - Claude carries on by itself (if it doesn\'t, send "continue")' : '',
     });
     return { action: 'switched', active, usage, estimate, threshold, to: best.entry, candidates, text: res.text };
   } catch (e) {
@@ -992,26 +1013,61 @@ async function cmdHook() {
     if (text.trim()) input = parseJson(text);
   } catch {}
   const event = String(input.hook_event_name || '');
-  if (process.env.CCSWITCH_INTERNAL) return; // inside the headless Claude Code run ccswitch started itself
-  if (fs.existsSync(PAUSE_FILE)) return; // "ccswitch off": the current account keeps going until its limit
+  if (process.env.CCSWITCH_INTERNAL) return 0; // inside the headless Claude Code run ccswitch started itself
+  if (fs.existsSync(PAUSE_FILE)) return 0; // "ccswitch off": the current account keeps going until its limit
   let message = null;
+  let exitCode = 0;
   try {
     if (event === 'StopFailure') {
       const error = String(input.error || '');
+      let r = null;
       if (error === 'rate_limit' || error === 'billing_error') {
-        await runCheck({ force: true, fromHook: true, limitHit: true, reason: `a turn failed with ${error}`, lockWaitMs: 20000 });
+        r = await runCheck({ force: true, fromHook: true, limitHit: true, reason: `a turn failed with ${error}`, lockWaitMs: 20000 });
       } else if (error === 'authentication_failed') {
-        await runCheck({ force: true, fromHook: true, authFailed: true, reason: 'Claude Code could not sign in', lockWaitMs: 20000 });
+        r = await runCheck({ force: true, fromHook: true, authFailed: true, reason: 'Claude Code could not sign in', lockWaitMs: 20000 });
+      }
+      // The reply stopped, but another account has room now: wake Claude up to carry on. The hook is an
+      // asyncRewake hook, so exit code 2 makes Claude Code show this text to Claude and start a new turn.
+      if (r && r !== BUSY && (r.action === 'switched' || r.action === 'already-switched') && (await allowRewake(input.session_id))) {
+        const why = error === 'authentication_failed' ? 'could no longer sign in' : 'reached its usage limit';
+        const from = r.action === 'switched' ? `The Claude account "${r.active.label}"` : 'The previous Claude account';
+        process.stderr.write(
+          `ccswitch: ${from} ${why}, so Claude Code now uses "${r.to.label}". Continue the task you were working on from where it stopped.\n`,
+        );
+        log(`woke Claude up to continue on "${r.to.label}" (session ${String(input.session_id || '?').slice(0, 8)})`);
+        exitCode = 2;
       }
     } else if (isDue(loadState())) {
       // PostToolBatch hooks run in the background, so only they may take time to read other accounts ahead.
       await runCheck({ fromHook: true, allowSlow: event === 'PostToolBatch', reason: event || 'hook', lockWaitMs: 0 });
     }
-    if (event === 'UserPromptSubmit' || event === 'StopFailure') message = await takeNotices();
+    if (event === 'UserPromptSubmit' || (event === 'StopFailure' && exitCode === 0)) message = await takeNotices();
   } catch (e) {
     log(`hook ${event || '(no event)'} failed: ${e && e.stack ? e.stack : e}`);
   }
   if (message) process.stdout.write(`${JSON.stringify({ systemMessage: message, suppressOutput: true })}\n`);
+  return exitCode;
+}
+
+// Automatic "continue" is limited per chat, so a chat can't loop when every account is full.
+async function allowRewake(sessionId) {
+  const key = String(sessionId || 'unknown');
+  const r = await withOwnLock(5000, async () => {
+    const st = loadState();
+    const now = Date.now();
+    const all = st.rewakes && typeof st.rewakes === 'object' && !Array.isArray(st.rewakes) ? st.rewakes : {};
+    for (const k of Object.keys(all)) {
+      all[k] = (Array.isArray(all[k]) ? all[k] : []).filter((t) => now - t < 10 * 60000);
+      if (!all[k].length) delete all[k];
+    }
+    const list = all[key] || [];
+    const ok = list.length < REWAKES_PER_SESSION;
+    if (ok) all[key] = [...list, now];
+    st.rewakes = all;
+    saveState(st);
+    return ok;
+  });
+  return r === true;
 }
 
 function printTable(head, rows) {
@@ -1229,7 +1285,8 @@ async function cmdCheck(opts) {
   const r = await runCheck({ force: true, dryRun: !!opts.dryRun, threshold: opts.threshold, reason: 'ccswitch check', lockWaitMs: 30000 });
   if (r === BUSY) throw new Error('ccswitch is busy in another process; try again in a few seconds');
   if (r.active) {
-    const est = r.usage && toNum(r.estimate) !== null && Math.round(r.estimate) > Math.round(r.usage.fiveHour) ? `; estimated now ~${Math.round(r.estimate)}%` : '';
+    let est = r.usage && toNum(r.estimate) !== null && Math.round(r.estimate) > Math.round(r.usage.fiveHour) ? `; estimated now ~${Math.round(r.estimate)}%` : '';
+    if (toNum(r.rate)) est += `; rising ~${r.rate.toFixed(1)}%/min`;
     console.log(`Active: "${r.active.label}": ${describeUsage(r.usage)}${est}; switches at ${r.threshold}%`);
   }
   for (const c of r.candidates || []) console.log(`  "${c.entry.label}": ${describeUsage(c.usage)}`);
@@ -1362,15 +1419,16 @@ function parseArgs(argv) {
 async function main() {
   const [command = 'help', ...rest] = process.argv.slice(2);
   if (command === 'hook') {
+    let code = 0;
     try {
-      await cmdHook();
+      code = (await cmdHook()) || 0;
     } catch (e) {
       log(`hook failed: ${e && e.stack ? e.stack : e}`);
     }
     // Let Node end on its own rather than calling process.exit(): an exit while a handle is
     // closing can crash Node on Windows (libuv assertion), which Claude Code reports as a failed hook.
     process.stdin.destroy();
-    process.exitCode = 0;
+    process.exitCode = code;
     return undefined;
   }
   const { opts, args } = parseArgs(rest);

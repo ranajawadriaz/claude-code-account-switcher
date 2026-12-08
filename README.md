@@ -6,8 +6,9 @@
 ![No dependencies](https://img.shields.io/badge/dependencies-none-brightgreen)
 ![Claude Code 2.1](https://img.shields.io/badge/Claude%20Code-2.1.x-D97757)
 
-**Automatic account switching for Claude Code.** When the Claude account you are using reaches 95% of
-its 5-hour limit, ccswitch moves Claude Code to your account with the most quota left. You don't
+**Automatic account switching for Claude Code.** When the Claude account you are using reaches 90% of
+its 5-hour limit, ccswitch moves Claude Code to your account with the most quota left. When usage is
+climbing fast, it switches a little earlier. You don't
 click "Switch account" and you don't sign in through the browser again. It works in the VS Code
 extension and the CLI, including chats that are already open.
 
@@ -77,7 +78,10 @@ message:
 ccswitch: switched Claude account "main" (5h 96%) -> "acc2" (5h 3%)
 ```
 
-If a reply stopped at the limit, just send **continue**.
+If a reply still stops at the limit ("You've hit your 5-hour limit"), ccswitch switches at once and
+**Claude carries on by itself** in every window that stopped. To keep a chat from looping when every
+account is full, this happens at most twice per chat in 10 minutes. If it doesn't carry on, send
+**continue**.
 
 | Command | What it does |
 |---|---|
@@ -97,10 +101,10 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `threshold` | 95 | 5-hour usage % at which it switches |
+| `threshold` | 90 | 5-hour usage % at which it switches (earlier when usage is climbing fast) |
 | `minGain` | 5 | Only switch to an account at least this many points below the threshold |
 | `weeklyMax` | 99 | Skip accounts whose 7-day usage is at or above this % |
-| `refreshMinutes` | 5 | While you work, how often Claude Code re-reads your usage (0 = never) |
+| `refreshMinutes` | 5 | While you work, how often Claude Code re-reads your usage (every minute once above `prepareAt`; 0 = never) |
 | `probeMinutes` | 15 | Before a switch, re-read another account's usage if its figure is older than this (0 = never) |
 | `prepareAt` | 80 | From this 5-hour %, read the other accounts' usage ahead of time |
 | `notifications` | true | Show a desktop notification when it switches |
@@ -110,9 +114,14 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 - **Saved sign-ins:** each account's sign-in is kept in `~/.ccswitch/accounts.json`. It is plain text,
   like Claude Code's own `~/.claude/.credentials.json`, so keep that folder private.
 - **Usage figures come from Claude Code itself.** While you work, ccswitch starts Claude Code's own
-  `/usage` command hidden in the background every 5 minutes (`claude -p "/usage"`). That command
-  doesn't ask the model and uses no quota. Between refreshes, ccswitch estimates from how fast usage
-  has been rising.
+  `/usage` command hidden in the background (`claude -p "/usage"`): every 5 minutes, and every minute
+  once the account passes 80%. That command doesn't ask the model and uses no quota.
+- **Between refreshes, ccswitch estimates** from how fast usage has been rising. If the current pace
+  would pass the threshold within the next minute, it switches now; one heavy reply can use several
+  percent.
+- **Continuing after a stop:** the hook that sees a reply stop at the limit is an `asyncRewake` hook.
+  After switching, it exits with code 2 and a short note, and Claude Code then wakes Claude up to
+  continue on the new account.
 - **Other accounts' usage is read, not guessed.** Before switching, ccswitch has Claude Code read the
   real usage of every other account whose figures are missing or more than 15 minutes old. It runs
   Claude Code's `/usage` in a temporary folder that holds only that account's sign-in, so the account
@@ -129,9 +138,9 @@ Each of these goes after `node ccswitch.js`, for example `node ccswitch.js statu
 
 ## Limits
 
-- Usage figures can be up to 5 minutes old, so a very heavy task can still hit 100% first. The reply then
-  stops, ccswitch switches at once, and you send "continue". If this happens often, set `threshold`
-  to 90.
+- One very large reply can still jump past the limit before any figure shows it. The reply then stops,
+  ccswitch switches at once, and Claude carries on by itself. If this happens often, lower `threshold`
+  to 85.
 - Switching in the middle of a conversation re-sends it to the new account without the prompt cache,
   which uses a little more of that account's quota.
 - A saved sign-in ends about 4 weeks after it was made; that limit is Claude Code's. Renew it with
