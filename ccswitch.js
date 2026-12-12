@@ -61,6 +61,8 @@ const DEFAULT_CONFIG = {
 const MIN_CHECK_GAP_MS = 5000; // hooks fire often; checking more than every 5 s gains nothing
 const ACTIVE_GAP_CAP_MS = 3 * 60 * 1000; // a longer pause between hook events counts as idle time
 const FAST_REFRESH_MS = 65 * 1000; // near the limit, fresh figures every ~minute (Claude Code writes at most once a minute)
+const REFRESH_VERIFY_MS = 3 * 60 * 1000; // a refresh that left no new figure after this long counts as failed
+const REFRESH_PAUSE_MS = 30 * 60 * 1000; // after 3 failed refreshes in a row, wait this long, then try again
 const LOOKAHEAD_MIN = 1; // switch early if the current pace would pass the threshold within this many minutes
 const REWAKES_PER_SESSION = 2; // automatic "continue" after a limit stop: at most this many per session per 10 minutes
 const HOUR = 3600 * 1000;
@@ -549,26 +551,44 @@ function maybeRefreshUsage(state, cur, cfg, estimate) {
   // Near the limit one heavy reply can use several percent: refresh about every minute there.
   const everyMs = toNum(estimate) !== null && estimate >= cfg.prepareAt ? Math.min(FAST_REFRESH_MS, slowMs) : slowMs;
   const r = state.refresh && typeof state.refresh === 'object' ? state.refresh : (state.refresh = {});
-  if (r.disabled) return;
   const now = Date.now();
-  // Did the last run work? It should have left a newer figure behind (a run takes about 10 s).
-  if (r.startedAt && !r.verified && now - r.startedAt > 45000) {
-    r.verified = true;
+  const { exe, shell } = findClaudeExe();
+  if (shell || !fs.existsSync(exe)) return; // no Claude Code binary found
+  // Older ccswitch versions turned refreshing off for good after failures (which happened right after a
+  // Claude Code update). Start over then, and whenever Claude Code itself is a new version.
+  if (r.disabled || (r.exe && r.exe !== exe)) {
+    log(`usage refresh ${r.disabled ? 're-enabled' : 'restarted for a new Claude Code version'}: ${exe}`);
+    delete r.disabled;
+    delete r.verified;
+    r.failures = 0;
+    r.pausedUntil = 0;
+    r.pending = false;
+  }
+  r.exe = exe;
+  // Is the last run done? It is once Claude Code has written a newer figure (a run takes 10-20 s).
+  if (r.pending) {
     const cu = cur.gc && cur.gc.cachedUsageUtilization;
-    const worked = !!cu && toNum(cu.fetchedAtMs) >= r.startedAt - 60000;
-    r.failures = worked ? 0 : (toNum(r.failures) || 0) + 1;
-    if (!worked) log(`Claude Code's usage refresh left no new figure (${r.failures} in a row)`);
-    if (r.failures >= 3) {
-      r.disabled = true; // a changed Claude Code might send "/usage" to the model instead: stop
-      addNotice(state, 'ccswitch: refreshing usage through Claude Code failed 3 times in a row, so it is turned off; switching still works from Claude Code\'s own figures (see ccswitch.log)', 'refresh-off');
-      return;
+    if (cu && toNum(cu.fetchedAtMs) >= r.startedAt - 60000) {
+      r.pending = false;
+      r.failures = 0;
+    } else if (now - r.startedAt > REFRESH_VERIFY_MS) {
+      r.pending = false;
+      r.failures = (toNum(r.failures) || 0) + 1;
+      log(`Claude Code's usage refresh left no new figure (${r.failures} in a row)`);
+      if (r.failures >= 3) {
+        // Don't keep starting runs that don't work, but never give up for good: try again later.
+        r.failures = 0;
+        r.pausedUntil = now + REFRESH_PAUSE_MS;
+        log(`pausing usage refreshes until ${fmtWhen(r.pausedUntil)}; switching still works from Claude Code's own figures`);
+      }
+    } else {
+      return; // still running
     }
   }
+  if (r.pausedUntil && now < r.pausedUntil) return;
   const snap = state.usage[cur.uuid];
   if (snap && snap.source === 'claude-code' && now - snap.fetchedAt < everyMs) return; // fresh enough
   if (r.startedAt && now - r.startedAt < everyMs) return; // asked recently
-  const { exe, shell } = findClaudeExe();
-  if (shell || !fs.existsSync(exe)) return; // no Claude Code binary found
   const env = claudeChildEnv(ENV_CONFIG_DIR);
   if (process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
   try {
@@ -583,7 +603,7 @@ function maybeRefreshUsage(state, cur, cfg, estimate) {
     child.on('error', (e) => log(`could not start Claude Code to refresh usage: ${e.message}`));
     child.unref();
     r.startedAt = now;
-    r.verified = false;
+    r.pending = true;
     log('asked Claude Code to refresh its usage figures');
   } catch (e) {
     log(`could not start Claude Code to refresh usage: ${e.message}`);
@@ -691,6 +711,18 @@ async function probeAccount(vault, state, entry, exe) {
       fs.rmSync(tmp, { recursive: true, force: true }); // deleting the folder does not revoke the sign-in
     } catch {}
   }
+}
+
+// Has Claude Code re-read the usage of the account it is using, and waits until it is done ("status").
+async function refreshActiveNow() {
+  const { exe, shell } = findClaudeExe();
+  if (shell || !fs.existsSync(exe)) return false;
+  const env = claudeChildEnv(ENV_CONFIG_DIR);
+  if (process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR) env.CLAUDE_SECURESTORAGE_CONFIG_DIR = process.env.CLAUDE_SECURESTORAGE_CONFIG_DIR;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const r = await runProcess(exe, ['-p', '/usage', '--no-session-persistence'], { env, cwd: DATA_DIR, timeoutMs: 60000 });
+  if (r.code !== 0) log(`Claude Code could not refresh the current account's usage (${r.timedOut ? 'timed out' : `exit code ${r.code}`})`);
+  return r.code === 0;
 }
 
 // Reads, in parallel, the usage of the given accounts whose figures are older than maxAgeMs.
@@ -1108,8 +1140,13 @@ async function cmdStatus(opts = {}) {
       const stale = sortedAccounts(vault).filter(
         (e) => e.accountUuid !== cur.uuid && !e.needsLogin && !loginEnded(e) && (!state.usage[e.accountUuid] || Date.now() - state.usage[e.accountUuid].fetchedAt > staleMs),
       );
-      if (stale.length) console.log(`Asking Claude Code for the usage of ${stale.length} other account(s)... (skip with --quick)\n`);
-      await probeAccounts(ctx, stale, staleMs);
+      // The account in use: its figure comes from Claude Code's own file; have Claude Code re-read it if old.
+      const a = cur.uuid ? state.usage[cur.uuid] : null;
+      const activeStale = !!cur.uuid && (!a || a.source !== 'claude-code' || Date.now() - a.fetchedAt > 2 * 60000);
+      const n = stale.length + (activeStale ? 1 : 0);
+      if (n) console.log(`Asking Claude Code for the usage of ${n} account(s)... (skip with --quick)\n`);
+      await Promise.all([probeAccounts(ctx, stale, staleMs), activeStale ? refreshActiveNow() : null]);
+      if (activeStale) absorbClaudeCodeUsage(state, currentLogin());
     }
     saveState(state);
     return { vault, state, activeUuid: cur.uuid };
@@ -1146,6 +1183,10 @@ async function cmdStatus(opts = {}) {
   console.log('\n* = the account Claude Code is using. Figures come from Claude Code itself; for the other accounts they are');
   console.log('    the last known ones (a window that has reset counts as 0%).');
   console.log(`Switches at ${cfg.threshold}% of the 5-hour limit (settings: ${CONFIG_FILE}).`);
+  const rf = r.state.refresh || {};
+  if (rf.pausedUntil && Date.now() < rf.pausedUntil) {
+    console.log(`Background usage refresh is paused until ${fmtWhen(rf.pausedUntil)} after failed attempts (see ${LOG_FILE}).`);
+  }
   console.log(automaticSwitchingText());
 }
 

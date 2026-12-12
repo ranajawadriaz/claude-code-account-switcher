@@ -120,7 +120,9 @@ Each of these goes after `ccswitch`, for example `ccswitch status`.
   like Claude Code's own `~/.claude/.credentials.json`, so keep that folder private.
 - **Usage figures come from Claude Code itself.** While you work, ccswitch starts Claude Code's own
   `/usage` command hidden in the background (`claude -p "/usage"`): every 5 minutes, and every minute
-  once the account passes 80%. That command doesn't ask the model and uses no quota.
+  once the account passes 80%. That command doesn't ask the model and uses no quota. If refreshes keep
+  failing (for example right after Claude Code updates itself), ccswitch pauses them for 30 minutes and
+  then tries again. `status` always has Claude Code re-read the figures before showing them.
 - **Between refreshes, ccswitch estimates** from how fast usage has been rising. If the current pace
   would pass the threshold within the next minute, it switches now; one heavy reply can use several
   percent.
